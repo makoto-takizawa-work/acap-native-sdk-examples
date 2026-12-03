@@ -60,6 +60,7 @@
 #include <signal.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 #include <syslog.h>
 
 #include "panic.h"
@@ -70,47 +71,15 @@ static const gchar* summary    = "Encoded video client";
 
 // Facilitate graceful shutdown with CTRL-C
 static void handle_sigint(int signum) {
-    (void)signum;
-    shutdown = TRUE;
+    syslog(LOG_INFO, "Received signal %d (%s)", signum, strsignal(signum));
+    shutdown = FALSE;
 }
 
-// Determine and log the received frame type
-static void print_frame(VdoFrame* frame) {
-    gchar* frame_type;
-    switch (vdo_frame_get_frame_type(frame)) {
-        case VDO_FRAME_TYPE_AVIF:
-            frame_type = "avif";
-            break;
-        case VDO_FRAME_TYPE_H264_IDR:
-        case VDO_FRAME_TYPE_H265_IDR:
-        case VDO_FRAME_TYPE_H264_I:
-        case VDO_FRAME_TYPE_H265_I:
-        case VDO_FRAME_TYPE_AV1_KEY:
-            frame_type = "I";
-            break;
-        case VDO_FRAME_TYPE_H264_P:
-        case VDO_FRAME_TYPE_H265_P:
-        case VDO_FRAME_TYPE_AV1_INTER:
-            frame_type = "P";
-            break;
-        case VDO_FRAME_TYPE_JPEG:
-            frame_type = "jpeg";
-            break;
-        case VDO_FRAME_TYPE_YUV:
-            frame_type = "yuv";
-            break;
-        case VDO_FRAME_TYPE_RGB:
-            frame_type = "rgb";
-            break;
-        default:
-            frame_type = "NA";
-    }
-
-    syslog(LOG_INFO,
-           "frame = %4u, type = %s, size = %zu\n",
-           vdo_frame_get_sequence_nbr(frame),
-           frame_type,
-           vdo_frame_get_size(frame));
+// Log SIGTERM, then terminate with the default action (no cleanup)
+static void handle_sigterm(int signum) {
+    syslog(LOG_INFO, "Received signal %d (%s)", signum, strsignal(signum));
+    signal(signum, SIG_DFL);
+    raise(signum);
 }
 
 // Set vdo format from input parameter
@@ -143,8 +112,6 @@ static void save_frame_to_file(VdoBuffer* buffer, FILE* dest_f) {
     g_autoptr(GError) error = NULL;
     // Lifetimes of buffer and frame are linked, no need to free frame
     VdoFrame* frame = vdo_buffer_get_frame(buffer);
-
-    print_frame(frame);
 
     if (vdo_buffer_is_contiguous(frame)) {
         VdoChunk chunk = vdo_frame_take_chunk(frame, &error);
@@ -227,6 +194,8 @@ int main(int argc, char* argv[]) {
         panic("%s open failed: %m", __func__);
 
     if (signal(SIGINT, handle_sigint) == SIG_ERR)
+        panic("%s Failed to install signal handler: %m", __func__);
+    if (signal(SIGTERM, handle_sigterm) == SIG_ERR)
         panic("%s Failed to install signal handler: %m", __func__);
 
     settings = vdo_map_new();
